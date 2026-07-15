@@ -1,0 +1,6 @@
+@echo off
+echo Installing libraries...
+call npm install ws
+echo Starting TF2 Server...
+node server.js
+pause

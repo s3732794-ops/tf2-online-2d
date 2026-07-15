@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>TF2 2D Arena - Мультиплеер 1 на 1</title>
+    <style>
+        body {
+            margin: 0;
+            background: #222;
+            color: #fff;
+            font-family: sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            overflow: hidden;
+        }
+        canvas {
+            border: 4px solid #444;
+            background: #333;
+            box-shadow: 0 0 20px rgba(0,0,0,0.5);
+            display: none;
+        }
+        #setup-menu {
+            background: #2b2b2b;
+            padding: 25px;
+            border: 3px solid #555;
+            border-radius: 8px;
+            text-align: center;
+            max-width: 500px;
+            box-shadow: 0 0 25px rgba(0,0,0,0.7);
+        }
+        select, button, input {
+            padding: 8px 15px;
+            margin: 10px;
+            font-size: 15px;
+            background: #444;
+            color: #fff;
+            border: 1px solid #666;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        input {
+            cursor: text;
+            background: #222;
+            border: 1px solid #777;
+            text-align: center;
+            width: 80%;
+        }
+        button:hover { background: #555; }
+        #start-btn {
+            background: #ff6347;
+            font-weight: bold;
+            padding: 12px 30px;
+            font-size: 18px;
+        }
+        #start-btn:hover { background: #ff4500; }
+        #ui-panel {
+            margin-bottom: 10px;
+            font-size: 16px;
+            text-align: center;
+            line-height: 1.4;
+            display: none;
+        }
+        .instructions {
+            color: #aaa;
+            font-size: 13px;
+            margin-top: 5px;
+        }
+        .soldier-inv {
+            margin: 10px 0;
+            padding: 5px;
+            background: #3a3a3a;
+            border-radius: 4px;
+            display: inline-block;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- МЕНЮ НАСТРОЙКИ МАТЧА -->
+    <div id="setup-menu">
+        <h2>TF2 2D - Сетевой Бой</h2>
+        <hr style="border-color: #444;">
+        
+        <label>Твой никнейм:</label><br>
+        <input type="text" id="player-nickname" placeholder="Введи ник..." maxlength="15" value="Игрок"><br>
+
+        <label>Выбери свой класс:</label><br>
+        <select id="player-class-select" onchange="toggleSoldierSetup(this.value)">
+            <option value="SCOUT">Scout (Скаут)</option>
+            <option value="SOLDIER" selected>Soldier (Солдат)</option>
+            <option value="PYRO">Pyro (Поджигатель)</option>
+            <option value="DEMOMAN">Demoman (Подрывник)</option>
+            <option value="HEAVY">Heavy (Пулемётчик)</option>
+            <option value="ENGINEER">Engineer (Инженер)</option>
+            <option value="MEDIC">Medic (Медик)</option>
+            <option value="SNIPER">Sniper (Снайпер)</option>
+            <option value="SPY">Spy (Шпион)</option>
+        </select>
+        
+        <div id="player-soldier-inv" class="soldier-inv">
+            <label>Слот 2 Солдата:</label>
+            <select id="player-soldier-wep">
+                <option value="shotgun">Дробовик (Стандарт)</option>
+                <option value="panic_attack">Panic Attack</option>
+            </select>
+        </div>
+        <br><br>
+
+        <button id="start-btn" onclick="connectToServer()">В БОЙ!</button>
+        <div id="status" style="margin-top: 10px; color: #ffb700;">Ожидание подключения...</div>
+    </div>
+
+    <!-- ИГРОВОЙ ИНТЕРФЕЙС -->
+    <div id="ui-panel">
+        Игрок: <span id="current-nick" style="font-weight:bold; color: #ffb700;">-</span> | 
+        Класс: <span id="current-class" style="font-weight:bold;">-</span> | 
+        Команда: <span id="current-team" style="font-weight:bold;">-</span> | 
+        Оружие: <span id="current-weapon" style="color: #ffd700;">-</span> <br>
+        Здоровье: <span id="player-hp">0</span> / <span id="player-max-hp">0</span>
+        <div class="instructions">
+            <b>A, D, W, S</b> — Движение | <b>Пробел</b> — Огонь | Цифры <b>1, 2, 3</b> — Оружие | <b>M</b> — Выйти | <b>R</b> — Возродиться
+        </div>
+    </div>
+
+    <canvas id="gameCanvas" width="1024" height="500"></canvas>
+
+<script>
+// Авто-определение IP: если запущено на ПК, подключится к localhost.
+// Если залито на хостинг — подключится к нему же! Больше менять код не придётся.
+const SERVER_IP = window.location.hostname || 'localhost'; 
+let socket;
+
+const critSound = new Audio('sfx/critical.mp3'); 
+function playCritSound() {
+    critSound.currentTime = 0;
+    critSound.play().catch(() => {});
+}
+
+const images = {};
+function loadImage(key, src) {
+    images[key] = new Image();
+    images[key].src = src;
+    images[key].attempts = 0;
+    images[key].onerror = () => {
+        images[key].attempts++;
+        let cleanSrc = src.replace(/\.pngg$/, '.png').replace(/\.png\.png$/, '.png');
+        if (images[key].attempts === 1) images[key].src = cleanSrc;
+        else if (images[key].attempts === 2) images[key].src = 'images/' + cleanSrc;
+        else if (images[key].attempts === 3) images[key].src = 'sprites/' + cleanSrc;
+    };
+}
+
+// Эффекты и снаряды
+loadImage('explosion', 'explosion.png');
+loadImage('rpg_projectile', 'rpg_projectile.pngg'); 
+loadImage('blue_rpg_projectile', 'rpg_projectile.pngg'); 
+loadImage('grenade', 'grenade.png');
+loadImage('blue_grenade', 'blue_grenade.pngg'); 
+loadImage('sticky_projectile', 'sticky_projectile.png');
+loadImage('blue_sticky_projectile', 'blue_sticky_projectile.png');
+loadImage('syringe_projectile', 'syringe_projectile.png.png'); 
+loadImage('blue_syringe_projectile', 'blue_syringe_projectile.png');
+
+// RED Спрайты
+loadImage('scout_scatter', 'scout_scatter.png');
+loadImage('scout_pistol', 'scout_pistol.png');
+loadImage('scout_melee', 'scout_melee.png');
+loadImage('soldier_rpg', 'soldier_rpg.png');
+loadImage('soldier_shotgun', 'soldier_shotgun.png');
+loadImage('soldier_panic_attack', 'soldier_panic.png'); 
+loadImage('soldier_melee', 'soldier_melee.png');
+loadImage('pyro_flamethrower', 'pyro_flamethrower.png');
+loadImage('pyro_shotgun', 'pyro_shotgun.png');
+loadImage('pyro_melee', 'pyro_melee.png');
+loadImage('demoman_grenade', 'demoman_grenade.png');
+loadImage('demoman_stickybomb', 'demoman_stickybomb.png');
+loadImage('demoman_bottle', 'demoman_bottle.png');
+loadImage('heavy_minigun', 'heavy_minigun.png');
+loadImage('heavy_shotgun', 'heavy_shotgun.png');
+loadImage('heavy_punch', 'heavy_punch.png');
+loadImage('engineer_shotgun', 'engineer_shotgun.png');
+loadImage('engineer_pistol', 'engineer_pistol.png');
+loadImage('engineer_melee', 'engineer_melee.png');
+loadImage('medic_medi', 'medic_medi.png');
+loadImage('medic_syringe', 'medic_syringe.png');
+loadImage('medic_melee', 'medic_melee.png');
+loadImage('sniper_rifle', 'sniper_rifle.png');
+loadImage('sniper_smg', 'sniper_smg.png');
+loadImage('sniper_melee', 'sniper_melee.png');
+loadImage('spy_revolver', 'spy_revolver.png');
+loadImage('spy_melee', 'spy_melee.png');
+
+// BLU Спрайты
+loadImage('blue_scout_scatter', 'blue_scout_scatter.png');
+loadImage('blue_scout_pistol', 'blue_scout_pistol.png');
+loadImage('blue_scout_melee', 'blue_scout_melee.png');
+loadImage('blue_soldier_rpg', 'blue_soldier_rpg.png');
+loadImage('blue_soldier_shotgun', 'blue_soldier_shotgun.png');
+loadImage('blue_soldier_panic_attack', 'blue_soldier_shotgun.png'); 
+loadImage('blue_soldier_melee', 'blue_soldier_melee.png');
+loadImage('blue_pyro_flamethrower', 'blue_pyro_flamethrower.png');
+loadImage('blue_pyro_shotgun', 'blue_pyro_shotgun.png');
+loadImage('blue_pyro_melee', 'blue_pyro_melee.png');
+loadImage('blue_demoman_grenade', 'blue_demoman_grenade.png');
+loadImage('blue_demoman_stickybomb', 'blue_demoman_stickybomb.png');
+loadImage('blue_demoman_bottle', 'blue_demoman_bottle.png');
+loadImage('blue_heavy_minigun', 'blue_heavy_minigun.png');
+loadImage('blue_heavy_shotgun', 'blue_heavy_shotgun.png');
+loadImage('blue_heavy_punch', 'blue_heavy_punch.png');
+loadImage('blue_engineer_shotgun', 'blue_engineer_shotgun.png');
+loadImage('blue_engineer_pistol', 'blue_engineer_pistol.png');
+loadImage('blue_engineer_melee', 'blue_engineer_melee.png');
+loadImage('blue_medic_medi', 'blue_medic_medi.png');
+loadImage('blue_medic_syringe', 'blue_medic_syringe.png');
+loadImage('blue_medic_melee', 'blue_medic_melee.png');
+loadImage('blue_sniper_rifle', 'blue_sniper_rifle.png');
+loadImage('blue_sniper_smg', 'blue_sniper_smg.png');
+loadImage('blue_sniper_melee', 'blue_sniper_melee.png');
+loadImage('blue_spy_revolver', 'blue_spy_revolver.png');
+loadImage('blue_spy_melee', 'blue_spy_melee.png');
+
+const CLASSES_CONFIG = {
+    SCOUT: { hp: 125, speed: 4.0, weapons: [
+        { id: 'scatter', name: 'Обрез', type: 'hitscan', pellets: 10, dmg: 6, range: 300, interval: 630 },
+        { id: 'pistol', name: 'Пистолет', type: 'hitscan', pellets: 1, dmg: 15, range: 400, interval: 150 },
+        { id: 'melee', name: 'Бита', type: 'hitscan', pellets: 1, dmg: 35, range: 55, interval: 500, isMelee: true }
+    ]},
+    SOLDIER: { hp: 200, speed: 2.4, weapons: [
+        { id: 'rpg', name: 'Ракетомёт', type: 'projectile', proj: 'rpg_projectile', dmg: 90, interval: 800 },
+        { id: 'shotgun', name: 'Дробовик', type: 'hitscan', pellets: 10, dmg: 6, range: 300, interval: 630 }, 
+        { id: 'melee', name: 'Лопата', type: 'hitscan', pellets: 1, dmg: 65, range: 55, interval: 800, isMelee: true }
+    ]},
+    PYRO: { hp: 175, speed: 3.0, weapons: [
+        { id: 'flamethrower', name: 'Огнемет', type: 'flame', dmg: 7, range: 130, interval: 80 },
+        { id: 'shotgun', name: 'Дробовик', type: 'hitscan', pellets: 10, dmg: 6, range: 300, interval: 630 },
+        { id: 'melee', name: 'Топор', type: 'hitscan', pellets: 1, dmg: 65, range: 55, interval: 800, isMelee: true }
+    ]},
+    DEMOMAN: { hp: 175, speed: 2.8, weapons: [
+        { id: 'grenade', name: 'Гранатомет', type: 'projectile', proj: 'grenade', dmg: 100, interval: 600 },
+        { id: 'stickybomb', name: 'Липучкосборник', type: 'projectile', proj: 'sticky_projectile', dmg: 120, interval: 600 },
+        { id: 'bottle', name: 'Бутылка', type: 'hitscan', pellets: 1, dmg: 65, range: 55, interval: 800, isMelee: true }
+    ]},
+    HEAVY: { hp: 300, speed: 2.3, weapons: [
+        { id: 'minigun', name: 'Пулемет', type: 'hitscan', pellets: 1, dmg: 10, range: 500, interval: 100 },
+        { id: 'shotgun', name: 'Дробовик', type: 'hitscan', pellets: 10, dmg: 6, range: 300, interval: 630 },
+        { id: 'punch', name: 'Кулаки', type: 'hitscan', pellets: 1, dmg: 65, range: 55, interval: 600, isMelee: true }
+    ]},
+    ENGINEER: { hp: 125, speed: 3.0, weapons: [
+        { id: 'shotgun', name: 'Дробовик', type: 'hitscan', pellets: 10, dmg: 6, range: 300, interval: 630 },
+        { id: 'pistol', name: 'Пистолет', type: 'hitscan', pellets: 1, dmg: 15, range: 400, interval: 150 },
+        { id: 'melee', name: 'Гаечный ключ', type: 'hitscan', pellets: 1, dmg: 65, range: 55, interval: 800, isMelee: true }
+    ]},
+    MEDIC: { hp: 150, speed: 3.2, weapons: [
+        { id: 'syringe', name: 'Шприцемет', type: 'projectile', proj: 'syringe_projectile', dmg: 10, interval: 110 },
+        { id: 'medi', name: 'Медигун', type: 'heal', range: 150, interval: 100 },
+        { id: 'melee', name: 'Пила', type: 'hitscan', pellets: 1, dmg: 65, range: 55, interval: 800, isMelee: true }
+    ]},
+    SNIPER: { hp: 125, speed: 3.0, weapons: [
+        { id: 'rifle', name: 'Снайперская винтовка', type: 'hitscan', pellets: 1, dmg: 50, range: 1000, interval: 1500 },
+        { id: 'smg', name: 'ППШ', type: 'hitscan', pellets: 1, dmg: 8, range: 400, interval: 100 },
+        { id: 'melee', name: 'Кукри', type: 'hitscan', pellets: 1, dmg: 65, range: 55, interval: 800, isMelee: true }
+    ]},
+    SPY: { hp: 125, speed: 3.2, weapons: [
+        { id: 'revolver', name: 'Револьвер', type: 'hitscan', pellets: 1, dmg: 40, range: 400, interval: 580 },
+        { id: 'melee', name: 'Нож', type: 'hitscan', pellets: 1, dmg: 40, range: 55, interval: 800, isMelee: true }
+    ]}
+};
+
+function toggleSoldierSetup(val) {
+    document.getElementById(`player-soldier-inv`).style.display = (val === 'SOLDIER') ? 'inline-block' : 'none';
+}
+
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+let localPlayer = null;
+let enemies = {}; 
+let projectiles = [];
+let particles = [];
+let critTextEffects = [];
+const keys = {};
+let isGameRunning = false;
+
+function connectToServer() {
+    const statusDiv = document.getElementById('status');
+    statusDiv.innerText = 'Подключение...';
+
+    const nickname = document.getElementById('player-nickname').value.trim() || 'Игрок';
+
+    // Авто-определение типа протокола (ws или secure wss)
+    let wsUrl;
+    if (SERVER_IP === 'localhost' || SERVER_IP === '127.0.0.1') {
+        wsUrl = `ws://${SERVER_IP}:8080`;
+    } else {
+        // Если запущен на внешнем хостинге, используем wss и не пишем порт вручную
+        let cleanIP = SERVER_IP.replace(/^(https?:\/\/)?(www\.)?/, '');
+        wsUrl = `wss://${cleanIP}`;
+    }
+
+    console.log("Пытаемся подключиться к:", wsUrl);
+    socket = new WebSocket(wsUrl);
+
+    socket.onopen = () => {
+        statusDiv.innerText = 'Подключено! Входим...';
+        const pClass = document.getElementById('player-class-select').value;
+        const pSoldierWep = document.getElementById('player-soldier-wep').value;
+        socket.send(JSON.stringify({ 
+            type: 'init', 
+            className: pClass, 
+            soldierWep: pSoldierWep,
+            nickname: nickname 
+        }));
+    };
+
+    socket.onmessage = (event) => {
+        const data = JSON.parse(event.data);
+        if (data.type === 'welcome') {
+            statusDiv.innerText = `Команда: ${data.team}`;
+            startGame(data.team, data.id, nickname);
+        }
+        if (data.type === 'spawn') {
+            const spawnX = data.team === 'RED' ? 150 : 750;
+            enemies[data.id] = new RemoteCharacter(data.id, spawnX, 250, data.team, data.className, data.nickname || 'Враг');
+        }
+        if (data.type === 'state') {
+            if (enemies[data.id]) {
+                enemies[data.id].x = data.x; enemies[data.id].y = data.y;
+                enemies[data.id].dir = data.dir; enemies[data.id].hp = data.hp;
+                enemies[data.id].activeSlot = data.activeSlot;
+            }
+        }
+        if (data.type === 'shoot') { projectiles.push(data.proj); }
+        if (data.type === 'hit') {
+            if (data.targetId === localPlayer.id) {
+                localPlayer.hp -= data.damage;
+                createParticle(localPlayer.x + localPlayer.w/2, localPlayer.y + 30, data.isCrit ? '#00ffff' : '#ff0000');
+                if (data.isCrit) { playCritSound(); critTextEffects.push({ x: localPlayer.x + localPlayer.w/2, y: localPlayer.y - 40, alpha: 1.0 }); }
+                localPlayer.sendState(); 
+            } else if (enemies[data.targetId]) {
+                enemies[data.targetId].hp -= data.damage;
+                createParticle(enemies[data.targetId].x + enemies[data.targetId].w/2, enemies[data.targetId].y + 30, data.isCrit ? '#00ffff' : '#ff0000');
+            }
+        }
+        if (data.type === 'leave') { delete enemies[data.id]; }
+    };
+
+    socket.onerror = (e) => { 
+        statusDiv.innerText = 'Ошибка сети!'; 
+        console.error("Ошибка вебсокета:", e);
+    };
+    socket.onclose = () => { statusDiv.innerText = 'Соединение разорвано.'; backToMenu(); };
+}
+
+class NetCharacter {
+    constructor(id, x, y, team, className, nickname, soldierSlot2 = 'shotgun') {
+        this.id = id; this.x = x; this.y = y; this.w = 90; this.h = 110;
+        this.team = team; this.className = className; this.nickname = nickname;
+        const conf = CLASSES_CONFIG[className];
+        this.maxHp = conf.hp; this.hp = conf.hp; this.speed = conf.speed; this.activeSlot = 0;
+        this.weapons = JSON.parse(JSON.stringify(conf.weapons));
+        if (className === 'SOLDIER' && soldierSlot2 === 'panic_attack') {
+            this.weapons[1] = { id: 'panic_attack', name: 'Panic Attack', type: 'hitscan', pellets: 15, dmg: 5, range: 250, interval: 630 };
+        }
+        this.lastShotTime = 0; this.dir = team === 'RED' ? 1 : -1;
+    }
+    getWeapon() { return this.weapons[this.activeSlot] || this.weapons[0]; }
+    respawn() {
+        this.hp = this.maxHp; this.x = this.team === 'RED' ? 150 : 750; this.y = 250;
+        if (socket && socket.readyState === WebSocket.OPEN) this.sendState();
+    }
+    update() {
+        if (this.hp <= 0) return;
+        let moved = false;
+        if (keys['KeyA'] || keys['ArrowLeft'])  { this.x -= this.speed; this.dir = -1; moved = true; }
+        if (keys['KeyD'] || keys['ArrowRight']) { this.x += this.speed; this.dir = 1; moved = true; }
+        if (keys['KeyW'] || keys['ArrowUp'])    { this.y -= this.speed; moved = true; }
+        if (keys['KeyS'] || keys['ArrowDown'])  { this.y += this.speed; moved = true; }
+        if (keys['Space']) this.attack();
+        this.x = Math.max(0, Math.min(canvas.width - this.w, this.x));
+        this.y = Math.max(150, Math.min(canvas.height - this.h - 20, this.y));
+        if (moved && socket && socket.readyState === WebSocket.OPEN) this.sendState();
+    }
+    sendState() {
+        socket.send(JSON.stringify({ 
+            type: 'state', 
+            x: this.x, 
+            y: this.y, 
+            dir: this.dir, 
+            hp: this.hp, 
+            activeSlot: this.activeSlot,
+            nickname: this.nickname
+        }));
+    }
+    attack() {
+        const now = Date.now(); const w = this.getWeapon();
+        if (now - this.lastShotTime < w.interval) return;
+        this.lastShotTime = now;
+        const isCrit = Math.random() < (w.isMelee ? 0.15 : 0.03); const dmgMult = isCrit ? 3 : 1;
+        if (isCrit) { playCritSound(); critTextEffects.push({ x: this.x + this.w/2, y: this.y - 40, alpha: 1.0 }); }
+        if (w.type === 'hitscan') {
+            Object.values(enemies).forEach(enemy => {
+                if (enemy.hp > 0 && Math.abs(enemy.x - this.x) < (w.range || 999)) {
+                    if ((this.dir === 1 && enemy.x > this.x) || (this.dir === -1 && enemy.x < this.x)) {
+                        socket.send(JSON.stringify({ type: 'hit', targetId: enemy.id, damage: w.dmg * dmgMult, isCrit: isCrit }));
+                    }
+                }
+            });
+            createParticle(this.x + (this.dir * 30) + 20, this.y + 30, isCrit ? '#00ffff' : '#ffd700');
+        }
+        if (w.type === 'projectile') {
+            let pProj = this.team === 'BLU' ? 'blue_' + w.proj : w.proj;
+            const projData = { x: this.x + (this.dir * 40), y: this.y + 30, vx: this.dir * 8, dmg: w.dmg * dmgMult, imgKey: pProj, isCrit: isCrit };
+            projectiles.push(projData);
+            socket.send(JSON.stringify({ type: 'shoot', proj: projData }));
+        }
+    }
+    draw() {
+        if (this.hp <= 0) {
+            ctx.fillStyle = '#fff'; ctx.font = '20px sans-serif'; ctx.textAlign = 'center';
+            ctx.fillText('ТЫ ПОГИБ! НАЖМИ "R" ДЛЯ ВОЗРОЖДЕНИЯ', this.x + this.w/2, this.y + 40); return;
+        }
+        
+        // Отрисовка Ника над головой
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 14px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(this.nickname, this.x + this.w/2, this.y - 25);
+
+        const w = this.getWeapon();
+        let imgKey = this.team === 'BLU' ? `blue_${this.className.toLowerCase()}_${w.id}` : `${this.className.toLowerCase()}_${w.id}`;
+        const img = images[imgKey];
+        ctx.save();
+        if (this.dir === -1) {
+            ctx.translate(this.x + this.w, this.y); ctx.scale(-1, 1);
+            if (img && img.complete && img.naturalWidth !== 0) ctx.drawImage(img, 0, 0, this.w, this.h);
+            else { ctx.fillStyle = this.team === 'RED' ? '#990000' : '#000099'; ctx.fillRect(0, 0, this.w, this.h); }
+        } else {
+            if (img && img.complete && img.naturalWidth !== 0) ctx.drawImage(img, this.x, this.y, this.w, this.h);
+            else { ctx.fillStyle = this.team === 'RED' ? '#990000' : '#000099'; ctx.fillRect(this.x, this.y, this.w, this.h); }
+        }
+        ctx.restore();
+        
+        // ХП Бар
+        ctx.fillStyle = '#444'; ctx.fillRect(this.x, this.y - 15, this.w, 8);
+        ctx.fillStyle = this.team === 'RED' ? '#ff4444' : '#4444ff'; ctx.fillRect(this.x, this.y - 15, this.w * (Math.max(0, this.hp) / this.maxHp), 8);
+    }
+}
+
+class RemoteCharacter {
+    constructor(id, x, y, team, className, nickname) {
+        this.id = id; this.x = x; this.y = y; this.w = 90; this.h = 110;
+        this.team = team; this.className = className; this.nickname = nickname; this.activeSlot = 0; this.dir = team === 'RED' ? 1 : -1;
+        const conf = CLASSES_CONFIG[className];
+        this.maxHp = conf.hp; this.hp = conf.hp; this.weapons = conf.weapons;
+    }
+    getWeapon() { return this.weapons[this.activeSlot] || this.weapons[0]; }
+    draw() {
+        if (this.hp <= 0) return;
+
+        // Ник врага
+        ctx.fillStyle = '#ffb700';
+        ctx.font = 'bold 14px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(this.nickname, this.x + this.w/2, this.y - 25);
+
+        const w = this.getWeapon();
+        let imgKey = this.team === 'BLU' ? `blue_${this.className.toLowerCase()}_${w.id}` : `${this.className.toLowerCase()}_${w.id}`;
+        const img = images[imgKey];
+        ctx.save();
+        if (this.dir === -1) {
+            ctx.translate(this.x + this.w, this.y); ctx.scale(-1, 1);
+            if (img && img.complete && img.naturalWidth !== 0) ctx.drawImage(img, 0, 0, this.w, this.h);
+            else { ctx.fillStyle = this.team === 'RED' ? '#990000' : '#000099'; ctx.fillRect(0, 0, this.w, this.h); }
+        } else {
+            if (img && img.complete && img.naturalWidth !== 0) ctx.drawImage(img, this.x, this.y, this.w, this.h);
+            else { ctx.fillStyle = this.team === 'RED' ? '#990000' : '#000099'; ctx.fillRect(this.x, this.y, this.w, this.h); }
+        }
+        ctx.restore();
+        
+        ctx.fillStyle = '#444'; ctx.fillRect(this.x, this.y - 15, this.w, 8);
+        ctx.fillStyle = this.team === 'RED' ? '#ff4444' : '#4444ff'; ctx.fillRect(this.x, this.y - 15, this.w * (Math.max(0, this.hp) / this.maxHp), 8);
+    }
+}
+
+function createParticle(x, y, color) { particles.push({ x, y, color, alpha: 1.0 }); }
+
+function updateProjectiles() {
+    for (let i = projectiles.length - 1; i >= 0; i--) {
+        let p = projectiles[i]; p.x += p.vx; let hit = false;
+        Object.values(enemies).forEach(enemy => {
+            if (!hit && enemy.hp > 0) {
+                if (p.x > enemy.x && p.x < enemy.x + enemy.w && p.y > enemy.y && p.y < enemy.y + enemy.h) {
+                    hit = true;
+                    socket.send(JSON.stringify({ type: 'hit', targetId: enemy.id, damage: p.dmg, isCrit: p.isCrit }));
+                    if (images['explosion']) ctx.drawImage(images['explosion'], p.x - 25, p.y - 25, 50, 50);
+                    projectiles.splice(i, 1);
+                }
+            }
+        });
+        if (!hit && (p.x < 0 || p.x > canvas.width)) projectiles.splice(i, 1);
+    }
+}
+
+function startGame(team, id, nick) {
+    document.getElementById('setup-menu').style.display = 'none';
+    document.getElementById('ui-panel').style.display = 'block';
+    document.getElementById('gameCanvas').style.display = 'block';
+    const pClass = document.getElementById('player-class-select').value;
+    const pSoldierWep = document.getElementById('player-soldier-wep').value;
+    projectiles = []; particles = []; critTextEffects = []; enemies = {};
+    const startX = team === 'RED' ? 150 : 750;
+    localPlayer = new NetCharacter(id, startX, 250, team, pClass, nick, pSoldierWep);
+    if (!isGameRunning) { isGameRunning = true; gameLoop(); }
+}
+
+function backToMenu() {
+    document.getElementById('setup-menu').style.display = 'block';
+    document.getElementById('ui-panel').style.display = 'none';
+    document.getElementById('gameCanvas').style.display = 'none';
+    isGameRunning = false;
+}
+
+function gameLoop() {
+    if (!isGameRunning) return;
+    ctx.fillStyle = '#333333'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#222222'; ctx.fillRect(0, 400, canvas.width, 100);
+
+    if (localPlayer) { localPlayer.update(); localPlayer.draw(); }
+    Object.values(enemies).forEach(enemy => enemy.draw());
+    updateProjectiles();
+
+    projectiles.forEach(p => {
+        const pImg = images[p.imgKey];
+        if (pImg && pImg.complete) ctx.drawImage(pImg, p.x - 12, p.y - 12, 30, 30);
+        else { ctx.fillStyle = p.isCrit ? '#00ffff' : '#ffaa00'; ctx.fillRect(p.x, p.y, 14, 8); }
+    });
+
+    for (let i = critTextEffects.length - 1; i >= 0; i--) {
+        let ct = critTextEffects[i]; ctx.fillStyle = `rgba(0, 255, 255, ${ct.alpha})`;
+        ctx.font = 'bold 24px Impact'; ctx.textAlign = 'center'; ctx.fillText('CRITICAL HIT!!!', ct.x, ct.y);
+        ct.y -= 1.2; ct.alpha -= 0.02; if (ct.alpha <= 0) critTextEffects.splice(i, 1);
+    }
+
+    for (let i = particles.length - 1; i >= 0; i--) {
+        let pt = particles[i]; ctx.fillStyle = pt.color; ctx.globalAlpha = pt.alpha;
+        ctx.fillRect(pt.x, pt.y, 5, 5); pt.alpha -= 0.04; if (pt.alpha <= 0) particles.splice(i, 1);
+    }
+    ctx.globalAlpha = 1.0;
+
+    if (localPlayer) {
+        document.getElementById('current-nick').innerText = localPlayer.nickname;
+        document.getElementById('current-class').innerText = localPlayer.className;
+        document.getElementById('current-team').innerText = localPlayer.team;
+        document.getElementById('current-team').style.color = localPlayer.team === 'RED' ? '#ff4444' : '#4444ff';
+        document.getElementById('current-weapon').innerText = localPlayer.getWeapon().name;
+        document.getElementById('player-hp').innerText = Math.max(0, Math.ceil(localPlayer.hp));
+        document.getElementById('player-max-hp').innerText = localPlayer.maxHp;
+    }
+    requestAnimationFrame(gameLoop);
+}
+
+window.addEventListener('keydown', (e) => {
+    if (!localPlayer) return;
+    if (e.code === 'Digit1') { localPlayer.activeSlot = 0; localPlayer.sendState(); }
+    if (e.code === 'Digit2') { localPlayer.activeSlot = 1; localPlayer.sendState(); }
+    if (e.code === 'Digit3') { localPlayer.activeSlot = 2; localPlayer.sendState(); }
+    if (e.code === 'KeyM') { if (socket) socket.close(); backToMenu(); }
+    if (e.code === 'KeyR') { localPlayer.respawn(); }
+    keys[e.code] = true;
+});
+window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+</script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+{
+  "name": "tf2-2d-online",
+  "version": "1.0.0",
+  "description": "2D Demake of Team Fortress 2",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
